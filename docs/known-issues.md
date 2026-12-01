@@ -15,8 +15,8 @@ No known bugs at the moment.
   memory on both sides. An overflow silently corrupts the neighboring page.
 - **Fixed-size tables.** Up to 8 harts (`CPU_MAX`), 16 threads (`THREAD_MAX`,
   including one idle thread per hart), 8 file descriptors per thread, 16 open
-  filesystem file descriptions (`FS_OPEN_MAX`), and 16 block cache buffers
-  (`BCACHE_COUNT`).
+  filesystem file descriptions (`FS_OPEN_MAX`), 32 in-memory inode cache entries
+  (`FS_ICACHE_MAX`), and 16 block cache buffers (`BCACHE_COUNT`).
 - **Nothing restarts the shell.** If the shell faults or exits, it is freed
   like any other orphan, only the idle thread is left, and the machine hangs
   silently.
@@ -27,8 +27,6 @@ No known bugs at the moment.
   the kernel.
 - **No per-process working directory (`cwd`).** Relative paths always resolve from
   `/`.
-- **Unlinking an open file is not deferred.** `fs_unlink` frees the inode and its
-  blocks immediately rather than waiting for open descriptors to close.
 - **No crash journaling.** Filesystem writes are write-through, not atomic across
   multiple metadata blocks.
 

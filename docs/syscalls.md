@@ -226,8 +226,8 @@ Wrapper: `sys_open`.
 
 ### 16 `unlink(path)`
 
-Removes the file or empty directory at `path` and frees its inode and blocks.
-Returns 0.
+Removes the directory entry for the file or empty directory at `path`. Its
+inode and blocks are freed once no open references remain. Returns 0.
 
 - `-ERR_FAULT` / `-ERR_2BIG` on a bad or overlong path string.
 - `-ERR_INVAL` on `"/"`, `"."`, `".."`, or overlong component names.
