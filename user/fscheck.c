@@ -209,6 +209,140 @@ static int check_dirs_and_errors(void) {
     return 0;
 }
 
+static int check_deferred_unlink(void) {
+    // Open two descriptors on the same file, unlink it, and verify both keep
+    // working until the last descriptor closes.
+    long wfd = sys_open("/fsunlinked", O_RDWR | O_CREAT | O_TRUNC);
+
+    if (wfd < 0) {
+        return -1;
+    }
+
+    long rfd = sys_open("/fsunlinked", O_RDONLY);
+
+    if (rfd < 0) {
+        sys_close((int)wfd);
+
+        return -1;
+    }
+
+    if (sys_write((int)wfd, "first-", 6) != 6 ||
+        sys_unlink("/fsunlinked") != 0 ||
+        sys_open("/fsunlinked", O_RDONLY) != -ERR_NOENT) {
+        sys_close((int)rfd);
+        sys_close((int)wfd);
+
+        return -1;
+    }
+
+    // Creating a new file with the same name must allocate a distinct inode
+    // and not disturb the still-open unlinked file.
+    long nfd = sys_open("/fsunlinked", O_RDWR | O_CREAT | O_TRUNC);
+
+    if (nfd < 0 || sys_write((int)nfd, "new", 3) != 3) {
+        if (nfd >= 0) {
+            sys_close((int)nfd);
+        }
+
+        sys_close((int)rfd);
+        sys_close((int)wfd);
+
+        return -1;
+    }
+
+    if (sys_write((int)wfd, "second", 6) != 6) {
+        sys_close((int)nfd);
+        sys_close((int)rfd);
+        sys_close((int)wfd);
+
+        return -1;
+    }
+
+    char rbuf[16] = {0};
+    long n = sys_read((int)rfd, rbuf, sizeof(rbuf) - 1);
+
+    sys_close((int)wfd);
+
+    // Closing wfd must leave rfd valid (now at EOF) until rfd also closes.
+    char extra = 0;
+    long eof = sys_read((int)rfd, &extra, 1);
+
+    sys_close((int)rfd);
+    sys_close((int)nfd);
+
+    if (n != 12 || !str_equal(rbuf, "first-second") || eof != 0) {
+        sys_unlink("/fsunlinked");
+
+        return -1;
+    }
+
+    // Verify the replacement file kept its own contents intact.
+    nfd = sys_open("/fsunlinked", O_RDONLY);
+
+    if (nfd < 0) {
+        sys_unlink("/fsunlinked");
+
+        return -1;
+    }
+
+    char nbuf[8] = {0};
+
+    n = sys_read((int)nfd, nbuf, sizeof(nbuf) - 1);
+    sys_close((int)nfd);
+
+    if (sys_unlink("/fsunlinked") != 0 || n != 3 || !str_equal(nbuf, "new")) {
+        return -1;
+    }
+
+    // Unlinking an open empty directory must also keep it readable until close.
+    if (sys_mkdir("/fsudir") != 0) {
+        return -1;
+    }
+
+    long dfd = sys_open("/fsudir", O_RDONLY);
+
+    if (dfd < 0) {
+        sys_unlink("/fsudir");
+
+        return -1;
+    }
+
+    if (sys_unlink("/fsudir") != 0 ||
+        sys_open("/fsudir", O_RDONLY) != -ERR_NOENT) {
+        sys_close((int)dfd);
+
+        return -1;
+    }
+
+    struct fs_dirent de = {0};
+
+    n = sys_read((int)dfd, (char *)&de, sizeof(de));
+    sys_close((int)dfd);
+
+    if (n != (long)sizeof(de) || de.inum == 0 || !str_equal(de.name, ".")) {
+        return -1;
+    }
+
+    // Repeat more than FS_ICACHE_MAX (32) times to catch inode-cache or
+    // open-file leaks on deferred unlink.
+    for (int i = 0; i < 36; i++) {
+        long fd = sys_open("/fsleak", O_RDWR | O_CREAT | O_TRUNC);
+
+        if (fd < 0 || sys_unlink("/fsleak") != 0 ||
+            sys_write((int)fd, "x", 1) != 1) {
+            if (fd >= 0) {
+                sys_close((int)fd);
+            }
+
+            return -1;
+        }
+
+        sys_close((int)fd);
+    }
+
+    return 0;
+}
+
 static int check_persist(void) {
     const char sig[] = "ARBLEM-FS-OK\n";
     unsigned long len = sizeof(sig) - 1;
@@ -240,6 +374,12 @@ int main(void) {
 
     if (check_dirs_and_errors() != 0) {
         sys_puts("fs: dirs failed\n");
+
+        return 1;
+    }
+
+    if (check_deferred_unlink() != 0) {
+        sys_puts("fs: deferred unlink failed\n");
 
         return 1;
     }
