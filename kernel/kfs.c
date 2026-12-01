@@ -439,29 +439,18 @@ static int fs_trunc_locked(unsigned int inum) {
     return err;
 }
 
-static long fs_read_locked(unsigned int inum, unsigned int off, void *dst,
-                           unsigned int len) {
-    if (!fs_ready) {
-        return -ERR_IO;
-    }
-
-    struct fs_dinode ino;
-    int err = fs_inode_read(inum, &ino);
-
-    if (err < 0) {
-        return err;
-    }
-
-    if (ino.type == FS_TYPE_FREE) {
+static long fs_read_inode(struct fs_inode *ip, unsigned int off, void *dst,
+                          unsigned int len) {
+    if (ip->dinode.type == FS_TYPE_FREE) {
         return -ERR_NOENT;
     }
 
-    if (off >= ino.size || len == 0) {
+    if (off >= ip->dinode.size || len == 0) {
         return 0;
     }
 
-    if (len > ino.size - off) {
-        len = ino.size - off;
+    if (len > ip->dinode.size - off) {
+        len = ip->dinode.size - off;
     }
 
     unsigned char *out = dst;
@@ -471,8 +460,7 @@ static long fs_read_locked(unsigned int inum, unsigned int off, void *dst,
         unsigned int cur = off + done;
         unsigned int blk = 0;
         int dirty = 0;
-
-        err = fs_bmap(&ino, cur / FS_BLOCK_SIZE, 0, &blk, &dirty);
+        int err = fs_bmap(&ip->dinode, cur / FS_BLOCK_SIZE, 0, &blk, &dirty);
 
         if (err < 0) {
             return err;
@@ -504,20 +492,9 @@ static long fs_read_locked(unsigned int inum, unsigned int off, void *dst,
     return (long)done;
 }
 
-static long fs_write_locked(unsigned int inum, unsigned int off,
-                            const void *src, unsigned int len) {
-    if (!fs_ready) {
-        return -ERR_IO;
-    }
-
-    struct fs_dinode ino;
-    int err = fs_inode_read(inum, &ino);
-
-    if (err < 0) {
-        return err;
-    }
-
-    if (ino.type == FS_TYPE_FREE) {
+static long fs_write_inode(struct fs_inode *ip, unsigned int off,
+                           const void *src, unsigned int len) {
+    if (ip->dinode.type == FS_TYPE_FREE) {
         return -ERR_NOENT;
     }
 
@@ -534,19 +511,16 @@ static long fs_write_locked(unsigned int inum, unsigned int off,
     const unsigned char *in = src;
     unsigned int done = 0;
     int dirty = 0;
+    int err = 0;
 
     while (done < len) {
         unsigned int cur = off + done;
         unsigned int blk = 0;
 
-        err = fs_bmap(&ino, cur / FS_BLOCK_SIZE, 1, &blk, &dirty);
+        err = fs_bmap(&ip->dinode, cur / FS_BLOCK_SIZE, 1, &blk, &dirty);
 
         if (err < 0) {
-            if (dirty) {
-                fs_inode_write(inum, &ino);
-            }
-
-            return done > 0 ? (long)done : err;
+            break;
         }
 
         unsigned int boff = cur % FS_BLOCK_SIZE;
@@ -559,11 +533,8 @@ static long fs_write_locked(unsigned int inum, unsigned int off,
         struct bcache_buf *b = bcache_get(blk);
 
         if (b == 0) {
-            if (dirty) {
-                fs_inode_write(inum, &ino);
-            }
-
-            return done > 0 ? (long)done : -ERR_IO;
+            err = -ERR_IO;
+            break;
         }
 
         fs_copy(b->data + boff, in + done, n);
@@ -571,30 +542,66 @@ static long fs_write_locked(unsigned int inum, unsigned int off,
         bcache_put(b);
 
         if (err < 0) {
-            if (dirty) {
-                fs_inode_write(inum, &ino);
-            }
-
-            return done > 0 ? (long)done : err;
+            break;
         }
 
         done += n;
     }
 
-    if (off + done > ino.size) {
-        ino.size = off + done;
+    if (off + done > ip->dinode.size) {
+        ip->dinode.size = off + done;
         dirty = 1;
     }
 
     if (dirty) {
-        err = fs_inode_write(inum, &ino);
+        int ferr = fs_inode_flush(ip);
 
-        if (err < 0) {
-            return err;
+        if (ferr < 0) {
+            return ferr;
         }
     }
 
-    return (long)done;
+    return done > 0 ? (long)done : (long)err;
+}
+
+static long fs_read_locked(unsigned int inum, unsigned int off, void *dst,
+                           unsigned int len) {
+    if (!fs_ready) {
+        return -ERR_IO;
+    }
+
+    struct fs_inode *ip = 0;
+    int err = fs_iget_locked(inum, &ip);
+
+    if (err < 0) {
+        return err;
+    }
+
+    long n = fs_read_inode(ip, off, dst, len);
+
+    fs_iput_locked(ip);
+
+    return n;
+}
+
+static long fs_write_locked(unsigned int inum, unsigned int off,
+                            const void *src, unsigned int len) {
+    if (!fs_ready) {
+        return -ERR_IO;
+    }
+
+    struct fs_inode *ip = 0;
+    int err = fs_iget_locked(inum, &ip);
+
+    if (err < 0) {
+        return err;
+    }
+
+    long n = fs_write_inode(ip, off, src, len);
+
+    fs_iput_locked(ip);
+
+    return n;
 }
 
 // Extract the next path component from *pp into name. Returns 1 if a component
