@@ -1039,11 +1039,11 @@ static int fs_unlink_locked(const char *path) {
 #define FS_OPEN_MAX 16
 #define FS_IO_CHUNK 128
 
-// Open file description backed by an on-disk inode.
+// Open file description backed by a cached in-memory inode.
 struct fs_file {
     struct file file;
+    struct fs_inode *ip;
     int in_use;
-    unsigned int inum;
     unsigned int off;
 };
 
@@ -1062,7 +1062,7 @@ static long fs_file_read_locked(struct file *f, unsigned long buf,
             n = FS_IO_CHUNK;
         }
 
-        long r = fs_read_locked(ff->inum, ff->off, kbuf, (unsigned int)n);
+        long r = fs_read_inode(ff->ip, ff->off, kbuf, (unsigned int)n);
 
         if (r < 0) {
             return done > 0 ? (long)done : r;
@@ -1104,7 +1104,7 @@ static long fs_file_write_locked(struct file *f, unsigned long buf,
             return -ERR_FAULT;
         }
 
-        long w = fs_write_locked(ff->inum, ff->off, kbuf, (unsigned int)n);
+        long w = fs_write_inode(ff->ip, ff->off, kbuf, (unsigned int)n);
 
         if (w < 0) {
             return done > 0 ? (long)done : w;
@@ -1142,9 +1142,13 @@ static void fs_file_close(struct file *f) {
     struct fs_file *ff = f->priv;
 
     sleeplock_acquire(&fs_lock);
+
+    struct fs_inode *ip = ff->ip;
+
     ff->in_use = 0;
-    ff->inum = 0;
+    ff->ip = 0;
     ff->off = 0;
+    fs_iput_locked(ip);
     sleeplock_release(&fs_lock);
 }
 
@@ -1183,14 +1187,23 @@ static int fs_open_locked(const char *path, unsigned int flags,
         return inum;
     }
 
-    unsigned short type = 0;
-    int err = fs_stat_locked((unsigned int)inum, &type, 0);
+    struct fs_inode *ip = 0;
+    int err = fs_iget_locked((unsigned int)inum, &ip);
 
     if (err < 0) {
         return err;
     }
 
-    if (type == FS_TYPE_DIR && (writable || (flags & O_TRUNC) != 0)) {
+    if (ip->dinode.type == FS_TYPE_FREE) {
+        fs_iput_locked(ip);
+
+        return -ERR_NOENT;
+    }
+
+    if (ip->dinode.type == FS_TYPE_DIR &&
+        (writable || (flags & O_TRUNC) != 0)) {
+        fs_iput_locked(ip);
+
         return -ERR_ISDIR;
     }
 
@@ -1204,19 +1217,23 @@ static int fs_open_locked(const char *path, unsigned int flags,
     }
 
     if (ff == 0) {
+        fs_iput_locked(ip);
+
         return -ERR_MFILE;
     }
 
     if ((flags & O_TRUNC) != 0) {
-        err = fs_trunc_locked((unsigned int)inum);
+        err = fs_trunc_inode(ip);
 
         if (err < 0) {
+            fs_iput_locked(ip);
+
             return err;
         }
     }
 
     ff->in_use = 1;
-    ff->inum = (unsigned int)inum;
+    ff->ip = ip;
     ff->off = 0;
     ff->file.ref = 1;
     ff->file.priv = ff;
