@@ -5,6 +5,7 @@
 #include "bcache.h"
 #include "error.h"
 #include "file.h"
+#include "panic.h"
 #include "sleeplock.h"
 #include "str.h"
 #include "vm.h"
@@ -12,6 +13,20 @@
 static struct sleeplock fs_lock = SLEEPLOCK_INIT("fs");
 static struct fs_super fs_sb;
 static int fs_ready;
+
+#define FS_ICACHE_MAX 32
+
+// In-memory inode cache entry, protected by fs_lock.
+// ref counts active kernel references (open files, in-flight operations, and
+// later per-process cwd). A slot is cleared once ref drops to zero.
+struct fs_inode {
+    unsigned int inum;       // 0 = unused slot
+    int ref;                 // active in-memory references
+    int valid;               // 1 if dinode holds a copy from disk
+    struct fs_dinode dinode; // cached on-disk inode
+};
+
+static struct fs_inode fs_icache[FS_ICACHE_MAX];
 
 static void fs_zero(void *dst, unsigned long len) {
     unsigned char *p = dst;
@@ -266,55 +281,22 @@ static int fs_bmap(struct fs_dinode *ino, unsigned int idx, int alloc,
     return 0;
 }
 
-static int fs_stat_locked(unsigned int inum, unsigned short *type,
-                          unsigned int *size) {
-    if (!fs_ready) {
-        return -ERR_IO;
-    }
-
-    struct fs_dinode ino;
-    int err = fs_inode_read(inum, &ino);
-
-    if (err < 0) {
-        return err;
-    }
-
-    if (ino.type == FS_TYPE_FREE) {
-        return -ERR_NOENT;
-    }
-
-    if (type != 0) {
-        *type = ino.type;
-    }
-
-    if (size != 0) {
-        *size = ino.size;
-    }
-
-    return 0;
+// Write the cached dinode of ip back to disk.
+static int fs_inode_flush(struct fs_inode *ip) {
+    return fs_inode_write(ip->inum, &ip->dinode);
 }
 
-static int fs_trunc_locked(unsigned int inum) {
-    if (!fs_ready) {
-        return -ERR_IO;
-    }
-
-    struct fs_dinode ino;
-    int err = fs_inode_read(inum, &ino);
-
-    if (err < 0) {
-        return err;
-    }
-
+// Free all data and indirect blocks of ip, reset size to 0, and flush.
+static int fs_trunc_inode(struct fs_inode *ip) {
     for (unsigned int i = 0; i < FS_NDIRECT; i++) {
-        if (ino.direct[i] != 0) {
-            fs_bfree(ino.direct[i]);
-            ino.direct[i] = 0;
+        if (ip->dinode.direct[i] != 0) {
+            fs_bfree(ip->dinode.direct[i]);
+            ip->dinode.direct[i] = 0;
         }
     }
 
-    if (ino.indirect != 0) {
-        struct bcache_buf *ib = bcache_get(ino.indirect);
+    if (ip->dinode.indirect != 0) {
+        struct bcache_buf *ib = bcache_get(ip->dinode.indirect);
 
         if (ib == 0) {
             return -ERR_IO;
@@ -331,13 +313,130 @@ static int fs_trunc_locked(unsigned int inum) {
         }
 
         bcache_put(ib);
-        fs_bfree(ino.indirect);
-        ino.indirect = 0;
+        fs_bfree(ip->dinode.indirect);
+        ip->dinode.indirect = 0;
     }
 
-    ino.size = 0;
+    ip->dinode.size = 0;
 
-    return fs_inode_write(inum, &ino);
+    return fs_inode_flush(ip);
+}
+
+// Look up inum in the in-memory inode cache, loading its dinode from disk on
+// first reference. On success, increments ref and stores the entry in *out.
+static int fs_iget_locked(unsigned int inum, struct fs_inode **out) {
+    if (inum == 0 || inum >= fs_sb.num_inodes) {
+        return -ERR_NOENT;
+    }
+
+    struct fs_inode *empty = 0;
+
+    for (int i = 0; i < FS_ICACHE_MAX; i++) {
+        if (fs_icache[i].ref > 0 && fs_icache[i].inum == inum) {
+            fs_icache[i].ref++;
+            *out = &fs_icache[i];
+
+            return 0;
+        }
+
+        if (empty == 0 && fs_icache[i].ref == 0) {
+            empty = &fs_icache[i];
+        }
+    }
+
+    if (empty == 0) {
+        return -ERR_MFILE;
+    }
+
+    int err = fs_inode_read(inum, &empty->dinode);
+
+    if (err < 0) {
+        return err;
+    }
+
+    empty->inum = inum;
+    empty->ref = 1;
+    empty->valid = 1;
+    *out = empty;
+
+    return 0;
+}
+
+// Drop one in-memory reference to ip. When the last reference is dropped and
+// no directory links remain (nlink == 0), free its data blocks and on-disk
+// inode before clearing the cache slot.
+static void fs_iput_locked(struct fs_inode *ip) {
+    if (ip == 0) {
+        return;
+    }
+
+    if (ip->ref <= 0) {
+        panic("fs_iput: refcount underflow");
+    }
+
+    ip->ref--;
+
+    if (ip->ref == 0) {
+        if (ip->valid && ip->dinode.type != FS_TYPE_FREE &&
+            ip->dinode.nlink == 0) {
+            fs_trunc_inode(ip);
+            fs_zero(&ip->dinode, sizeof(ip->dinode));
+            fs_inode_flush(ip);
+        }
+
+        ip->inum = 0;
+        ip->valid = 0;
+    }
+}
+
+static int fs_stat_locked(unsigned int inum, unsigned short *type,
+                          unsigned int *size) {
+    if (!fs_ready) {
+        return -ERR_IO;
+    }
+
+    struct fs_inode *ip = 0;
+    int err = fs_iget_locked(inum, &ip);
+
+    if (err < 0) {
+        return err;
+    }
+
+    if (ip->dinode.type == FS_TYPE_FREE) {
+        fs_iput_locked(ip);
+
+        return -ERR_NOENT;
+    }
+
+    if (type != 0) {
+        *type = ip->dinode.type;
+    }
+
+    if (size != 0) {
+        *size = ip->dinode.size;
+    }
+
+    fs_iput_locked(ip);
+
+    return 0;
+}
+
+static int fs_trunc_locked(unsigned int inum) {
+    if (!fs_ready) {
+        return -ERR_IO;
+    }
+
+    struct fs_inode *ip = 0;
+    int err = fs_iget_locked(inum, &ip);
+
+    if (err < 0) {
+        return err;
+    }
+
+    err = fs_trunc_inode(ip);
+    fs_iput_locked(ip);
+
+    return err;
 }
 
 static long fs_read_locked(unsigned int inum, unsigned int off, void *dst,
