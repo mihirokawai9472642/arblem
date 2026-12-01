@@ -710,7 +710,7 @@ static int fs_lookup_locked(const char *path) {
     }
 }
 
-static int fs_ialloc(unsigned short type, unsigned int *out_inum) {
+static int fs_ialloc(unsigned short type, struct fs_inode **out) {
     for (unsigned int inum = FS_ROOT_INUM + 1; inum < fs_sb.num_inodes;
          inum++) {
         struct fs_dinode ino;
@@ -733,26 +733,19 @@ static int fs_ialloc(unsigned short type, unsigned int *out_inum) {
             return err;
         }
 
-        *out_inum = inum;
+        err = fs_iget_locked(inum, out);
+
+        if (err < 0) {
+            fs_zero(&ino, sizeof(ino));
+            fs_inode_write(inum, &ino);
+
+            return err;
+        }
 
         return 0;
     }
 
     return -ERR_NOSPC;
-}
-
-static int fs_ifree(unsigned int inum) {
-    int err = fs_trunc_locked(inum);
-
-    if (err < 0) {
-        return err;
-    }
-
-    struct fs_dinode empty;
-
-    fs_zero(&empty, sizeof(empty));
-
-    return fs_inode_write(inum, &empty);
 }
 
 // Add (name, child_inum) to directory dir_inum, reusing a freed slot if one
@@ -928,35 +921,41 @@ static int fs_create_locked(const char *path, unsigned short type) {
         return existing;
     }
 
-    unsigned int inum = 0;
+    struct fs_inode *ip = 0;
 
-    err = fs_ialloc(type, &inum);
+    err = fs_ialloc(type, &ip);
 
     if (err < 0) {
         return err;
     }
 
     if (type == FS_TYPE_DIR) {
-        err = fs_dir_add(inum, ".", inum);
+        err = fs_dir_add(ip->inum, ".", ip->inum);
 
         if (err == 0) {
-            err = fs_dir_add(inum, "..", parent);
+            err = fs_dir_add(ip->inum, "..", parent);
         }
 
         if (err < 0) {
-            fs_ifree(inum);
+            ip->dinode.nlink = 0;
+            fs_iput_locked(ip);
 
             return err;
         }
     }
 
-    err = fs_dir_add(parent, name, inum);
+    err = fs_dir_add(parent, name, ip->inum);
 
     if (err < 0) {
-        fs_ifree(inum);
+        ip->dinode.nlink = 0;
+        fs_iput_locked(ip);
 
         return err;
     }
+
+    unsigned int inum = ip->inum;
+
+    fs_iput_locked(ip);
 
     return (int)inum;
 }
@@ -985,22 +984,32 @@ static int fs_unlink_locked(const char *path) {
         return child;
     }
 
-    unsigned short type = 0;
+    struct fs_inode *ip = 0;
 
-    err = fs_stat_locked((unsigned int)child, &type, 0);
+    err = fs_iget_locked((unsigned int)child, &ip);
 
     if (err < 0) {
         return err;
     }
 
-    if (type == FS_TYPE_DIR) {
-        int empty = fs_dir_empty((unsigned int)child);
+    if (ip->dinode.type == FS_TYPE_FREE) {
+        fs_iput_locked(ip);
+
+        return -ERR_NOENT;
+    }
+
+    if (ip->dinode.type == FS_TYPE_DIR) {
+        int empty = fs_dir_empty(ip->inum);
 
         if (empty < 0) {
+            fs_iput_locked(ip);
+
             return empty;
         }
 
         if (empty == 0) {
+            fs_iput_locked(ip);
+
             return -ERR_NOTEMPTY;
         }
     }
@@ -1012,10 +1021,19 @@ static int fs_unlink_locked(const char *path) {
     long w = fs_write_locked(parent, entry_off, &empty_de, sizeof(empty_de));
 
     if (w < 0) {
+        fs_iput_locked(ip);
+
         return (int)w;
     }
 
-    return fs_ifree((unsigned int)child);
+    if (ip->dinode.nlink > 0) {
+        ip->dinode.nlink--;
+    }
+
+    err = fs_inode_flush(ip);
+    fs_iput_locked(ip);
+
+    return err;
 }
 
 #define FS_OPEN_MAX 16
