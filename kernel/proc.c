@@ -62,10 +62,10 @@ static unsigned long proc_perm(unsigned int flags) {
     return perm;
 }
 
-// Map and fill one PT_LOAD segment from inode inum. *next is the first address
+// Map and fill one PT_LOAD segment from inode ip. *next is the first address
 // the segment may use; it is advanced past the segment, so segments must come
 // in address order and never share a page. Bytes past filesz stay zero (.bss).
-static int proc_load(unsigned long *vm, unsigned int inum,
+static int proc_load(unsigned long *vm, struct fs_inode *ip,
                      const struct elf_phdr *ph, unsigned long *next) {
     unsigned long end = PROC_HEAP_LIMIT;
 
@@ -93,7 +93,7 @@ static int proc_load(unsigned long *vm, unsigned int inum,
                 n = (unsigned int)(ph->filesz - off);
             }
 
-            long r = fs_read(inum, (unsigned int)(ph->offset + off), page, n);
+            long r = fs_read(ip, (unsigned int)(ph->offset + off), page, n);
 
             if (r != (long)n) {
                 return r < 0 ? (int)r : -ERR_NOEXEC;
@@ -160,13 +160,13 @@ static int proc_build_stack(char *stack_page, int argc, const char *const *argv,
     return 0;
 }
 
-// Build an address space from an ELF file at inode inum, map a one-page stack
+// Build an address space from an ELF file at inode ip, map a one-page stack
 // with argc/argv, and create the thread. Returns the thread ID or a negative
 // error; on error everything allocated so far is freed.
-static int proc_create(unsigned int inum, unsigned long size, int argc,
+static int proc_create(struct fs_inode *ip, unsigned long size, int argc,
                        const char *const *argv) {
     struct elf_header eh;
-    long r = fs_read(inum, 0, &eh, sizeof(eh));
+    long r = fs_read(ip, 0, &eh, sizeof(eh));
 
     if (r < 0) {
         return (int)r;
@@ -190,7 +190,7 @@ static int proc_create(unsigned int inum, unsigned long size, int argc,
         unsigned int ph_off =
             (unsigned int)(eh.phoff + (unsigned long)i * sizeof(ph));
 
-        r = fs_read(inum, ph_off, &ph, sizeof(ph));
+        r = fs_read(ip, ph_off, &ph, sizeof(ph));
 
         if (r < 0) {
             err = (int)r;
@@ -206,7 +206,7 @@ static int proc_create(unsigned int inum, unsigned long size, int argc,
             continue;
         }
 
-        err = proc_load(vm, inum, &ph, &next);
+        err = proc_load(vm, ip, &ph, &next);
 
         if (err < 0) {
             goto fail;
@@ -257,23 +257,33 @@ int proc_spawn(const char *name, int argc, const char *const *argv) {
         argv = default_argv;
     }
 
-    int inum = fs_lookup(name);
-
-    if (inum < 0) {
-        return inum;
-    }
-
-    unsigned short type = 0;
-    unsigned int size = 0;
-    int err = fs_stat((unsigned int)inum, &type, &size);
+    struct fs_inode *ip = 0;
+    int err = fs_lookup(name, &ip);
 
     if (err < 0) {
         return err;
     }
 
+    unsigned short type = 0;
+    unsigned int size = 0;
+
+    err = fs_stat(ip, &type, &size);
+
+    if (err < 0) {
+        fs_iput(ip);
+
+        return err;
+    }
+
     if (type != FS_TYPE_FILE) {
+        fs_iput(ip);
+
         return -ERR_NOEXEC;
     }
 
-    return proc_create((unsigned int)inum, size, argc, argv);
+    int id = proc_create(ip, size, argc, argv);
+
+    fs_iput(ip);
+
+    return id;
 }

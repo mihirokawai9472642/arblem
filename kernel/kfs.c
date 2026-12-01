@@ -421,24 +421,6 @@ static int fs_stat_locked(unsigned int inum, unsigned short *type,
     return 0;
 }
 
-static int fs_trunc_locked(unsigned int inum) {
-    if (!fs_ready) {
-        return -ERR_IO;
-    }
-
-    struct fs_inode *ip = 0;
-    int err = fs_iget_locked(inum, &ip);
-
-    if (err < 0) {
-        return err;
-    }
-
-    err = fs_trunc_inode(ip);
-    fs_iput_locked(ip);
-
-    return err;
-}
-
 static long fs_read_inode(struct fs_inode *ip, unsigned int off, void *dst,
                           unsigned int len) {
     if (ip->dinode.type == FS_TYPE_FREE) {
@@ -1246,42 +1228,65 @@ static int fs_open_locked(const char *path, unsigned int flags,
     return 0;
 }
 
-int fs_stat(unsigned int inum, unsigned short *type, unsigned int *size) {
+int fs_lookup(const char *path, struct fs_inode **out) {
     sleeplock_acquire(&fs_lock);
-    int err = fs_stat_locked(inum, type, size);
+
+    int inum = fs_lookup_locked(path);
+    int err = inum;
+
+    if (inum >= 0) {
+        err = fs_iget_locked((unsigned int)inum, out);
+    }
+
     sleeplock_release(&fs_lock);
 
     return err;
 }
 
-int fs_trunc(unsigned int inum) {
+void fs_iput(struct fs_inode *ip) {
     sleeplock_acquire(&fs_lock);
-    int err = fs_trunc_locked(inum);
+    fs_iput_locked(ip);
+    sleeplock_release(&fs_lock);
+}
+
+int fs_stat(struct fs_inode *ip, unsigned short *type, unsigned int *size) {
+    sleeplock_acquire(&fs_lock);
+
+    int err = 0;
+
+    if (!fs_ready) {
+        err = -ERR_IO;
+    } else if (ip == 0 || ip->dinode.type == FS_TYPE_FREE) {
+        err = -ERR_NOENT;
+    } else {
+        if (type != 0) {
+            *type = ip->dinode.type;
+        }
+
+        if (size != 0) {
+            *size = ip->dinode.size;
+        }
+    }
+
     sleeplock_release(&fs_lock);
 
     return err;
 }
 
-long fs_read(unsigned int inum, unsigned int off, void *dst, unsigned int len) {
+long fs_read(struct fs_inode *ip, unsigned int off, void *dst,
+             unsigned int len) {
     sleeplock_acquire(&fs_lock);
-    long r = fs_read_locked(inum, off, dst, len);
-    sleeplock_release(&fs_lock);
 
-    return r;
-}
+    long r;
 
-long fs_write(unsigned int inum, unsigned int off, const void *src,
-              unsigned int len) {
-    sleeplock_acquire(&fs_lock);
-    long w = fs_write_locked(inum, off, src, len);
-    sleeplock_release(&fs_lock);
+    if (!fs_ready) {
+        r = -ERR_IO;
+    } else if (ip == 0) {
+        r = -ERR_NOENT;
+    } else {
+        r = fs_read_inode(ip, off, dst, len);
+    }
 
-    return w;
-}
-
-int fs_lookup(const char *path) {
-    sleeplock_acquire(&fs_lock);
-    int r = fs_lookup_locked(path);
     sleeplock_release(&fs_lock);
 
     return r;

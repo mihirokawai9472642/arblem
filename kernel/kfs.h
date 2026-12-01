@@ -5,6 +5,7 @@
 #include "fs.h"
 
 struct file;
+struct fs_inode;
 
 // Mount the filesystem by reading and validating the superblock at block 1.
 // Returns 0 on success, -1 if no valid filesystem is found.
@@ -16,33 +17,30 @@ int fs_mounted(void);
 // Copy the mounted superblock into *out. Returns 0, or -ERR_IO if unmounted.
 int fs_super_info(struct fs_super *out);
 
-// Read type and byte size of inode inum into *type and *size (either may be 0).
+// Resolve path (absolute "/a/b" or relative to root "a/b") and return a
+// referenced in-memory inode in *out. Release it with fs_iput().
 // Returns 0, or a negative -ERR_* code.
-int fs_stat(unsigned int inum, unsigned short *type, unsigned int *size);
+int fs_lookup(const char *path, struct fs_inode **out);
 
-// Resolve path (absolute "/a/b" or relative to root "a/b") to an inode number.
-// Returns the inode number (> 0), or a negative -ERR_* code.
-int fs_lookup(const char *path);
+// Drop one reference to ip, freeing its blocks and on-disk inode if no
+// references and no directory links remain.
+void fs_iput(struct fs_inode *ip);
 
-// Free all data blocks of inode inum and reset its size to 0.
+// Read type and byte size of ip into *type and *size (either may be 0).
 // Returns 0, or a negative -ERR_* code.
-int fs_trunc(unsigned int inum);
+int fs_stat(struct fs_inode *ip, unsigned short *type, unsigned int *size);
 
-// Read up to len bytes from inode inum starting at offset off into kernel
-// buffer dst. Returns the number of bytes read (>= 0), or a negative -ERR_*.
-long fs_read(unsigned int inum, unsigned int off, void *dst, unsigned int len);
-
-// Write len bytes from kernel buffer src into inode inum starting at offset
-// off, growing the file if needed. Returns the number of bytes written (>= 0),
-// or a negative -ERR_*.
-long fs_write(unsigned int inum, unsigned int off, const void *src,
-              unsigned int len);
+// Read up to len bytes from ip starting at offset off into kernel buffer dst.
+// Returns the number of bytes read (>= 0), or a negative -ERR_*.
+long fs_read(struct fs_inode *ip, unsigned int off, void *dst,
+             unsigned int len);
 
 // Create a new file (FS_TYPE_FILE) or directory (FS_TYPE_DIR) at path.
 // Returns the new inode number (> 0), or a negative -ERR_* code.
 int fs_create(const char *path, unsigned short type);
 
-// Remove the file or empty directory at path and free its inode and blocks.
+// Remove the file or empty directory at path. If references remain open,
+// freeing the inode and its blocks is deferred until the last reference drops.
 // Returns 0, or a negative -ERR_* code.
 int fs_unlink(const char *path);
 
