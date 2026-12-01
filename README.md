@@ -32,7 +32,7 @@ exit: -1
 - Sv39 paging, with a separate address space per program, W^X mappings, and demand-paged heap and stack (up to 64 KiB with a guard page)
 - Preemptive round-robin threads across harts, driven by per-hart 100 Hz timers
 - Interrupt-driven UART input and Modern VirtIO-blk (MMIO v2) disk I/O with DMA through the PLIC
-- 4 KiB LRU block cache (`kernel/bcache.c`) and simple block filesystem (`kernel/kfs.c`, `tools/mkfs.c`)
+- 4 KiB LRU block cache (`kernel/bcache.c`), in-memory inode cache, and simple block filesystem (`kernel/kfs.c`, `tools/mkfs.c`)
 - User programs loaded from ELF files on the VirtIO-blk filesystem, with `argc`/`argv` argument passing
 - System calls: `read`, `write`, `open`, `close`, `dup`, `pipe`, `unlink`, `mkdir`, `exit`, `spawn`, `wait`, `ticks`, `pages`, `sbrk`, `blk_read`, `blk_write`, `poweroff`
 - Per-process reference-counted file descriptors for the console, pipes, and filesystem files/directories

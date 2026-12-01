@@ -11,9 +11,11 @@ Every user program is stored as an ELF file on the VirtIO-blk filesystem:
 1. `make` builds each program in `USER_PROGS` as `build/user/<name>.elf`.
 2. `build/mkfs` packs all user ELFs into the root directory (`/`) of the disk
    image (`build/disk.img`, or `build/test.img` for `make test`) under `<name>`.
-3. `proc_spawn(name, argc, argv)` resolves `name` with `fs_lookup(name)` (an
-   unknown name gives `-ERR_NOENT`) and checks `fs_stat` to confirm it is a
-   regular file (`FS_TYPE_FILE`; directories return `-ERR_NOEXEC`).
+3. `proc_spawn(name, argc, argv)` resolves `name` with `fs_lookup(name, &ip)`
+   (an unknown name gives `-ERR_NOENT`), checks `fs_stat(ip, ...)` to confirm it
+   is a regular file (`FS_TYPE_FILE`; directories return `-ERR_NOEXEC`), and
+   holds that inode reference until `proc_create` finishes before calling
+   `fs_iput(ip)`.
 
 ## Checking the ELF file (`kernel/elf.c`)
 
@@ -33,17 +35,17 @@ verified before mapping pages.
 
 ## Loading (`proc_create`)
 
-1. Reads the ELF header from offset 0 of `inum` with `fs_read`, validates it
+1. Reads the ELF header from offset 0 of `ip` with `fs_read`, validates it
    with `elf_check_header`, and creates a new page table sharing kernel mappings
    with `vm_create()`.
-2. Reads each program header from `inum` with `fs_read`, validates it with
+2. Reads each program header from `ip` with `fs_read`, validates it with
    `elf_check_phdr`, and for each `PT_LOAD` segment calls `proc_load`:
    - Rejects the segment unless its `vaddr` is page aligned, does not overlap
      the previous segment, and ends at or below `PROC_HEAP_LIMIT` (`0x7ffef000`,
      leaving room for a 64 KiB stack and its 4 KiB guard page).
    - Rejects segments that are both writable and executable (W^X).
    - Allocates and maps one zeroed page at a time, then reads up to `PAGE_SIZE`
-     bytes of `filesz` directly from `inum` into that page via `fs_read`.
+     bytes of `filesz` directly from `ip` into that page via `fs_read`.
      Bytes past `filesz` (`.bss`) stay zero, and non-loadable sections such as
      debug info are never read.
    - Advances `next` (the page-aligned address right after the segments), which
