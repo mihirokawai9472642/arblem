@@ -42,8 +42,8 @@ kernel/*.c, kernel/*.S ───────────────────
 - Each user ELF file is `start.c.o`, the program's own object, and the `lib/`
   objects, linked with `user/linker.ld`.
 - `build/compile_commands.json` joins the `.o.json` fragments emitted for
-  `KERNEL_OBJS`, `LIB_OBJS` and `USER_OBJS`, so `clangd` and `clang-tidy`
-  read the exact compiler flags from the `Makefile`.
+  `KERNEL_OBJS`, `LIB_OBJS`, `USER_OBJS`, and `TOOL_OBJS` (`tools/mkfs.c`), so
+  `clangd` and `clang-tidy` read the exact compiler flags from the `Makefile`.
 - `MAKEFLAGS += --no-builtin-rules` turns off make's implicit rules, so only
   the rules written in the Makefile apply.
 
@@ -60,13 +60,17 @@ target):
 | `lldb`         | Attach LLDB to the waiting QEMU instance (from a second terminal)                   |
 | `format`       | Format C sources and headers (`kernel/`, `lib/`, `inc/`, `user/`, `tools/`) with `clang-format` |
 | `format-check` | Check C sources and headers against `.clang-format` without modifying files         |
-| `tidy`         | Run `clang-tidy` on all C sources using `build/compile_commands.json`               |
+| `tidy`         | Run `clang-tidy` on all C sources (`kernel/`, `lib/`, `user/`, `tools/`) using `build/compile_commands.json` |
+| `shellcheck`   | Run `shellcheck` on shell scripts (`test/*.sh`)                                     |
+| `check`        | Run `format-check`, `shellcheck`, `make WERROR=1`, `make tidy WERROR=1`, and `test` |
 | `clean`        | Delete `build/`                                                                     |
 
-`make run` and `make debug` boot QEMU with `-smp 2` (two harts) and attach
-`build/disk.img` using `-global virtio-mmio.force-legacy=false` for Modern VirtIO
-MMIO v2. `make test` recreates a separate `build/test.img` on every run so
-automated tests do not dirty `build/disk.img`.
+`make run` and `make debug` boot QEMU with `-smp 2` by default (override with
+`SMP=<n>`, for example `make test SMP=4`) and attach `build/disk.img` using
+`-global virtio-mmio.force-legacy=false` for Modern VirtIO MMIO v2. `make test`
+recreates a separate `build/test.img` on every run so automated tests do not
+dirty `build/disk.img`. Pass `OPT=<flags>` (for example `OPT=-O2`) to append
+optimization flags to `CFLAGS` and `HOSTFLAGS`.
 
 ## Formatting and static analysis
 
@@ -78,9 +82,14 @@ C formatting and static checks are configured in `.clang-format` and
 - `make format-check` runs `clang-format --dry-run --Werror` over the same
   files to check formatting without modifying them.
 - `make tidy` runs `clang-tidy` (`clang-analyzer-*` and `bugprone-*`, with
-  `bugprone-easily-swappable-parameters` and `bugprone-reserved-identifier`
-  disabled) across `kernel/*.c`, `lib/*.c` and `user/*.c`. `.zed/settings.json`
-  runs `clangd` inside the container, so the same diagnostics appear in Zed.
+  `bugprone-easily-swappable-parameters`, `bugprone-reserved-identifier`, and
+  `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`
+  disabled) across `kernel/*.c`, `lib/*.c`, `user/*.c`, and `tools/*.c`.
+  `.zed/settings.json` runs `clangd` inside the container, so the same
+  diagnostics appear in Zed.
+- `make shellcheck` runs `shellcheck` over `test/*.sh`.
+- `make check` runs `format-check`, `shellcheck`, `make WERROR=1`,
+  `make tidy WERROR=1`, and `make test` in sequence, matching CI.
 - Passing `WERROR=1` adds `-Werror` to compiler/assembler flags (`make WERROR=1`)
   and `--warnings-as-errors='*'` to `clang-tidy` (`make tidy WERROR=1`). Keeping
   it optional leaves `-Werror` out of `build/compile_commands.json` during
@@ -136,7 +145,9 @@ It then checks the log and disk image:
 | `poweroff`    | QEMU exited with status 0                                |
 
 The test fails at once if the log contains `panic: `, or if an expected line
-does not appear within 20 seconds.
+does not appear within 20 seconds. On failure or interruption, a `trap` kills
+QEMU and removes `build/test.in`, and the script prints the last 30 lines of
+`build/test.log`.
 
 ## Continuous integration
 
@@ -146,9 +157,10 @@ to `main` and every `pull_request` targeting `main`:
 1. Builds the development image from `Dockerfile` using Docker Buildx and the
    GitHub Actions layer cache (`type=gha`, `mode=max`), loading `arblem-dev`
    into the runner's Docker engine.
-2. Runs `make format-check`, `make WERROR=1`, `make tidy WERROR=1`, and
-   `make test` inside `arblem-dev`, passing `--user "$(id -u):$(id -g)"` and
-   mounting `$PWD` at the same path so `build/` stays writable across steps.
+2. Runs `make format-check`, `make shellcheck`, `make WERROR=1`,
+   `make tidy WERROR=1`, and `make test` inside `arblem-dev`, passing
+   `--user "$(id -u):$(id -g)"` and mounting `$PWD` at the same path so `build/`
+   stays writable across steps.
 3. Uses `concurrency` to cancel outdated runs on the same pull request when new
    commits are pushed, while letting `main` pushes run to completion.
 4. On failure, prints `build/test.log` (if present) to the job log and uploads

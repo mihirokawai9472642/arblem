@@ -6,11 +6,12 @@ FROM debian:trixie
 # lldb:           debugger, attached to QEMU's gdbstub (make debug/lldb)
 # clangd:         language server used by Zed (see .zed/settings.json)
 # clang-tidy/clang-format: static analysis and formatting (make tidy/format)
+# shellcheck:     static analysis for shell scripts (make shellcheck)
 # qemu-system-riscv: QEMU with the OpenSBI firmware for the virt machine
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         clang lld llvm lldb clang-tidy clang-format clangd make \
-        qemu-system-riscv \
+        shellcheck qemu-system-riscv \
     && rm -rf /var/lib/apt/lists/*
 
 # riscv-asm-lsp: language server for the assembly sources (kernel/*.S), used by

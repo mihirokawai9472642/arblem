@@ -156,10 +156,17 @@ static void add_file(struct fs_dinode *root, const char *path) {
     ino->nlink = 1;
 
     unsigned char buf[FS_BLOCK_SIZE];
-    size_t n;
 
-    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
-        inode_append(ino, buf, (unsigned int)n);
+    for (;;) {
+        size_t n = fread(buf, 1, sizeof(buf), fp);
+
+        if (n > 0) {
+            inode_append(ino, buf, (unsigned int)n);
+        }
+
+        if (n < sizeof(buf)) {
+            break;
+        }
     }
 
     if (ferror(fp)) {
