@@ -50,6 +50,14 @@ jobs:
             -w "$PWD" \
             arblem-dev make format-check
 
+      - name: Check shell scripts
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:$PWD" \
+            -w "$PWD" \
+            arblem-dev make shellcheck
+
       - name: Build
         run: |
           docker run --rm \

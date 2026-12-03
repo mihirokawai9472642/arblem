@@ -11,6 +11,9 @@ DISK      := $(BUILD)/disk.img
 TEST_DISK := $(BUILD)/test.img
 MKFS      := $(BUILD)/mkfs
 
+SMP ?= 2
+OPT ?=
+
 CC      := clang
 LD      := ld.lld
 QEMU    := qemu-system-riscv64
@@ -22,6 +25,11 @@ HOSTFLAGS := -std=c17 -Wall -Wextra -g -Iinc
 ASFLAGS   := $(TARGET) -g -Iinc
 TIDYFLAGS :=
 
+ifneq ($(OPT),)
+CFLAGS    += $(OPT)
+HOSTFLAGS += $(OPT)
+endif
+
 # Pass WERROR=1 (used in CI) to turn compiler and clang-tidy warnings into errors.
 ifeq ($(WERROR),1)
 CFLAGS    += -Werror
@@ -30,9 +38,9 @@ ASFLAGS   += -Werror
 TIDYFLAGS += --warnings-as-errors='*'
 endif
 
-# Two harts on the virt machine, OpenSBI as firmware, console on stdio.
-# Force modern VirtIO 1.0+ (MMIO v2) instead of legacy v1.
-QEMUFLAGS := -machine virt -smp 2 -nographic -bios default \
+# Two harts by default (override with SMP=N) on the virt machine, OpenSBI as
+# firmware, console on stdio. Force modern VirtIO 1.0+ (MMIO v2).
+QEMUFLAGS := -machine virt -smp $(SMP) -nographic -bios default \
              -global virtio-mmio.force-legacy=false
 BLKFLAGS  := -drive file=$(DISK),if=none,format=raw,id=hd0 \
              -device virtio-blk-device,drive=hd0,bus=virtio-mmio-bus.0
@@ -43,17 +51,19 @@ USER_PROGS := hello count fault orphan regcheck regclobber pipecheck upper echo 
 KERNEL_OBJS := $(patsubst %,$(BUILD)/%.o,$(wildcard kernel/*.S kernel/*.c))
 LIB_OBJS    := $(patsubst %,$(BUILD)/%.o,$(wildcard lib/*.c))
 USER_OBJS   := $(patsubst %,$(BUILD)/%.o,$(wildcard user/*.c))
-ALL_OBJS    := $(KERNEL_OBJS) $(LIB_OBJS) $(USER_OBJS)
+TOOL_OBJS   := $(BUILD)/tools/mkfs.c.o
+ALL_OBJS    := $(KERNEL_OBJS) $(LIB_OBJS) $(USER_OBJS) $(TOOL_OBJS)
 USER_ELFS   := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
 
-C_SOURCES    := $(wildcard kernel/*.c lib/*.c user/*.c)
+C_SOURCES    := $(wildcard kernel/*.c lib/*.c user/*.c tools/*.c)
 C_HEADERS    := $(wildcard kernel/*.h inc/*.h user/*.h)
-FORMAT_FILES := $(C_SOURCES) $(C_HEADERS) $(wildcard tools/*.c)
+FORMAT_FILES := $(C_SOURCES) $(C_HEADERS)
+SH_SCRIPTS   := $(wildcard test/*.sh)
 
 # Only the rules below apply; make's implicit rules would get in the way.
 MAKEFLAGS += --no-builtin-rules
 
-.PHONY: all run test debug lldb clean format format-check tidy
+.PHONY: all run test debug lldb clean format format-check tidy shellcheck check
 
 all: $(KERNEL) $(DISK) $(BUILD)/compile_commands.json
 
@@ -71,8 +81,7 @@ test: $(KERNEL) $(MKFS) $(USER_ELFS)
 debug: $(KERNEL) $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(BLKFLAGS) -kernel $(KERNEL) -s -S
 
-$(MKFS): tools/mkfs.c inc/fs.h
-	@mkdir -p $(dir $@)
+$(MKFS): $(TOOL_OBJS)
 	$(CC) $(HOSTFLAGS) $< -o $@
 
 $(DISK): $(MKFS) $(USER_ELFS)
@@ -95,8 +104,22 @@ format-check:
 tidy: $(BUILD)/compile_commands.json
 	clang-tidy -p $(BUILD) $(TIDYFLAGS) $(C_SOURCES)
 
+shellcheck:
+	shellcheck $(SH_SCRIPTS)
+
+check:
+	$(MAKE) format-check
+	$(MAKE) shellcheck
+	$(MAKE) WERROR=1
+	$(MAKE) tidy WERROR=1
+	$(MAKE) test
+
 # -MMD -MP: record header dependencies, so editing a header rebuilds its users.
 # -MJ: write a compilation database entry for clangd next to each object.
+$(BUILD)/tools/%.c.o: tools/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOSTFLAGS) -MMD -MP -MJ $@.json -c $< -o $@
+
 $(BUILD)/%.c.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -MJ $@.json -c $< -o $@

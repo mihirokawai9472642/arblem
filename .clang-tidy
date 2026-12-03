@@ -7,8 +7,12 @@
 #   parameters of the same type.
 #   bugprone-reserved-identifier: flags names such as __bss_start, which
 #   linker scripts and kernels commonly use.
+#   clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling:
+#   recommends C11 Annex K *_s functions (such as memcpy_s and fprintf_s),
+#   which neither glibc nor freestanding C17 provides.
 Checks: >
   clang-analyzer-*,
   bugprone-*,
   -bugprone-easily-swappable-parameters,
-  -bugprone-reserved-identifier
+  -bugprone-reserved-identifier,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling

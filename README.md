@@ -42,9 +42,9 @@ exit: -1
 
 The development container (`Dockerfile` and `compose.yaml`, based on Debian 13
 Trixie) provides Clang 19, LLD 19, LLVM 19, LLDB 19, `clangd` 19,
-`clang-format` 19, `clang-tidy` 19, QEMU 10 (with OpenSBI 1.6), GNU Make 4.4,
-and `riscv-asm-lsp` 0.3.0 (a language server for the assembly sources, pinned
-in the `Dockerfile`).
+`clang-format` 19, `clang-tidy` 19, `shellcheck`, QEMU 10 (with OpenSBI 1.6),
+GNU Make 4.4, and `riscv-asm-lsp` 0.3.0 (a language server for the assembly
+sources, pinned in the `Dockerfile`).
 
 Run these from the project root:
 
@@ -81,10 +81,14 @@ and most targets have a matching Zed task (`build` for the default target).
 | `lldb`         | Starts LLDB attached to the waiting QEMU instance (from a second terminal)           |
 | `format`       | Formats C sources and headers (`kernel/`, `lib/`, `inc/`, `user/`, `tools/`) with `clang-format` |
 | `format-check` | Checks that C sources and headers match `.clang-format` without modifying files      |
-| `tidy`         | Checks C sources (`kernel/`, `lib/`, `user/`) with `clang-tidy`                      |
+| `tidy`         | Checks C sources (`kernel/`, `lib/`, `user/`, `tools/`) with `clang-tidy`            |
+| `shellcheck`   | Checks shell scripts (`test/*.sh`) with `shellcheck`                                 |
+| `check`        | Runs `format-check`, `shellcheck`, `WERROR=1`, `tidy WERROR=1`, and `test`           |
 | `clean`        | Deletes `build/`                                                                     |
 
 Pass `WERROR=1` to `make` or `make tidy` to treat warnings as errors (used in CI).
+Pass `SMP=<n>` to change the QEMU hart count (default `2`), or `OPT=<flags>`
+(such as `OPT=-O2`) to add compiler optimization flags.
 
 To debug, run the `debug` task (or `docker compose exec dev make debug`), then
 the `lldb` task, which opens in a new terminal. The Zed task `shell` opens a

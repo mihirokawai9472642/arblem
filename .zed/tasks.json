@@ -43,8 +43,23 @@
     "save": "all"
   },
   {
+    "label": "format-check",
+    "command": "docker compose exec dev make format-check",
+    "save": "all"
+  },
+  {
     "label": "tidy",
     "command": "docker compose exec dev make tidy",
+    "save": "all"
+  },
+  {
+    "label": "shellcheck",
+    "command": "docker compose exec dev make shellcheck",
+    "save": "all"
+  },
+  {
+    "label": "check",
+    "command": "docker compose exec dev make check",
     "save": "all"
   },
   {

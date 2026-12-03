@@ -12,10 +12,33 @@ DISK=build/test.img
 TIMEOUT=20
 
 failed=0
+qemu=""
+
+# Invoked indirectly via trap EXIT.
+# shellcheck disable=SC2317
+cleanup() {
+    if [ -n "$qemu" ] && kill -0 "$qemu" 2>/dev/null; then
+        kill "$qemu" 2>/dev/null
+        wait "$qemu" 2>/dev/null
+    fi
+    rm -f "$INPUT"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+dump_log() {
+    if [ -s "$LOG" ]; then
+        echo "--- last 30 lines of $LOG ---"
+        tail -n 30 "$LOG"
+        echo "--- end of log ---"
+    fi
+}
 
 fail() {
     echo "FAIL $1 (see $LOG)"
-    kill $qemu 2>/dev/null
+    dump_log
     exit 1
 }
 
@@ -29,7 +52,7 @@ wait_for() {
             fail "kernel panic"
         fi
 
-        if [ $elapsed -ge $((TIMEOUT * 10)) ] || ! kill -0 $qemu 2>/dev/null; then
+        if [ "$elapsed" -ge $((TIMEOUT * 10)) ] || ! kill -0 "$qemu" 2>/dev/null; then
             fail "'$1' did not appear within $TIMEOUT seconds"
         fi
 
@@ -42,8 +65,8 @@ wait_for() {
 wait_exit() {
     elapsed=0
 
-    while kill -0 $qemu 2>/dev/null; do
-        if [ $elapsed -ge $((TIMEOUT * 10)) ]; then
+    while kill -0 "$qemu" 2>/dev/null; do
+        if [ "$elapsed" -ge $((TIMEOUT * 10)) ]; then
             fail "QEMU did not power off within $TIMEOUT seconds"
         fi
 
@@ -51,7 +74,10 @@ wait_exit() {
         elapsed=$((elapsed + 1))
     done
 
-    wait $qemu
+    wait "$qemu"
+    ret=$?
+    qemu=""
+    return "$ret"
 }
 
 # Report check $1 as passed if the log contains $2.
@@ -142,11 +168,15 @@ else
 fi
 
 # A clean shutdown through `poweroff` makes QEMU exit with status 0.
-if [ $status -eq 0 ]; then
+if [ "$status" -eq 0 ]; then
     echo "ok   poweroff"
 else
     echo "FAIL poweroff (exit status $status)"
     failed=1
 fi
 
-exit $failed
+if [ "$failed" -ne 0 ]; then
+    dump_log
+fi
+
+exit "$failed"

@@ -55,7 +55,11 @@ both sides.
 - `docker compose exec dev make format-check`: checks C formatting without
   modifying files (`clang-format --dry-run --Werror`).
 - `docker compose exec dev make tidy`: checks all C sources (`kernel/`, `lib/`,
-  `user/`) with `clang-tidy`.
+  `user/`, `tools/`) with `clang-tidy`.
+- `docker compose exec dev make shellcheck`: checks shell scripts (`test/*.sh`)
+  with `shellcheck`.
+- `docker compose exec dev make check`: runs `format-check`, `shellcheck`,
+  `make WERROR=1`, `make tidy WERROR=1`, and `make test`.
 - `docker compose exec dev make clean`: deletes `build/`.
 - `make debug` and `make lldb` are for a person debugging interactively in two
   terminals; do not start them unless asked.
